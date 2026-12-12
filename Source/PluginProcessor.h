@@ -92,6 +92,12 @@ public:
     int getNumPrograms() override;
     int getCurrentProgram() override;
     void setCurrentProgram(int index) override;
+    // UI-initiated factory preset application: same parameter writes as
+    // setCurrentProgram(), but wrapped in change gestures so the host
+    // records them as one user edit. Host-driven setCurrentProgram()
+    // must not emit gestures (some DAWs would otherwise latch-record
+    // 34 parameter touches on a program change / project load).
+    void applyFactoryPresetFromUi(int index);
     const juce::String getProgramName(int index) override;
     void changeProgramName(int, const juce::String&) override {}
 
@@ -126,6 +132,7 @@ public:
 
 private:
     void resetAllDsp() noexcept;
+    void applyFactoryPreset(int index, bool withGestures);
     void handleMidiMessage(const juce::MidiMessage& msg) noexcept;
     void rebuildChordMask() noexcept;
 

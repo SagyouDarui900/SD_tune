@@ -61,3 +61,62 @@ jobs:
           name: SD-Tune-VST3-${{ github.sha }}
           path: build/SDTune_artefacts/Release/VST3/
           retention-days: 14
+
+  build-and-test-linux:
+    name: Build & Test (Linux x64)
+    runs-on: ubuntu-latest
+
+    steps:
+      # ------------------------------------------------------------------ #
+      # 1. Checkout with submodules (JUCE)
+      # ------------------------------------------------------------------ #
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      # ------------------------------------------------------------------ #
+      # 2. JUCE Linux build dependencies (X11 / ALSA / FreeType / GL).
+      #    JUCE_WEB_BROWSER=0 and JUCE_USE_CURL=0 are set in CMake, so
+      #    WebKit and libcurl development packages are not required.
+      # ------------------------------------------------------------------ #
+      - name: Install Linux dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libasound2-dev \
+            libfreetype6-dev \
+            libgl1-mesa-dev \
+            libx11-dev \
+            libxcomposite-dev \
+            libxcursor-dev \
+            libxext-dev \
+            libxinerama-dev \
+            libxrandr-dev \
+            libxrender-dev
+
+      # ------------------------------------------------------------------ #
+      # 3. Cache JUCE build artifacts so the submodule compiles faster
+      # ------------------------------------------------------------------ #
+      - name: Cache CMake build
+        uses: actions/cache@v4
+        with:
+          path: build
+          key: cmake-${{ runner.os }}-${{ hashFiles('CMakeLists.txt', 'JUCE/**/*.cmake') }}
+          restore-keys: |
+            cmake-${{ runner.os }}-
+
+      # ------------------------------------------------------------------ #
+      # 4. Configure / build / test
+      # ------------------------------------------------------------------ #
+      - name: Configure CMake
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build (Release)
+        run: |
+          cmake --build build --config Release --parallel 2
+
+      - name: Run tests
+        run: |
+          ctest --test-dir build -C Release --output-on-failure

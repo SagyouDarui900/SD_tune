@@ -108,6 +108,16 @@ public:
         prevF0Hz        = 0.0f;
     }
 
+    // Clears the last analysis result (voiced=false) without touching
+    // the rings. Used while host-bypassed so the first samples after
+    // unbypass do not act on a stale pre-bypass voiced result before
+    // the first post-bypass hop runs.
+    void clearLastResult() noexcept
+    {
+        lastResult = {};
+        resetPitchHistory();
+    }
+
     /**
      * Feeds one DC-blocked mono sample at absolute index nWrite.
      * Returns true when a 2.0 ms hop analysis frame was evaluated.

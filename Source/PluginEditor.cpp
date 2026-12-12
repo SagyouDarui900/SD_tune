@@ -114,6 +114,10 @@ SDTuneAudioProcessorEditor::SDTuneAudioProcessorEditor(SDTuneAudioProcessor& p)
     {
         audioProcessor.toggleAB();
         updateVisualStates();
+        // toggleAB() replaces the whole state (including the 12-note
+        // scale mask), so the header scale name must be re-derived.
+        refreshScaleNameFromMask();
+        lastScaleMaskCache = readScaleMask();
         repaint();
     };
     abBtn.addMouseListener(this, false);
@@ -138,12 +142,15 @@ SDTuneAudioProcessorEditor::SDTuneAudioProcessorEditor(SDTuneAudioProcessor& p)
             isApplyingPreset.store(true, std::memory_order_release);
             lastPresetIdx = i;
             lastObservedProgram = i;
-            audioProcessor.setCurrentProgram(i);
+            // UI-initiated: gesture-wrapped application (host-driven
+            // setCurrentProgram() emits no gestures).
+            audioProcessor.applyFactoryPresetFromUi(i);
             audioProcessor.updateHostDisplay(juce::AudioProcessor::ChangeDetails().withProgramChanged(true));
             for (int k = 0; k < sdtune::kNumFactoryPresets; ++k)
                 presetButtons[static_cast<size_t>(k)].setToggleState(k == i, juce::dontSendNotification);
             // All factory presets use the chromatic scale mask
             refreshScaleNameFromMask();
+            lastScaleMaskCache = readScaleMask();
             isApplyingPreset.store(false, std::memory_order_release);
         };
         addAndMakeVisible(btn);
@@ -252,12 +259,18 @@ SDTuneAudioProcessorEditor::SDTuneAudioProcessorEditor(SDTuneAudioProcessor& p)
     applyFixedPalette();
     updateVisualStates();
     refreshScaleNameFromMask(); // sync the header scale name with the actual mask (covers restored state)
+    lastScaleMaskCache = readScaleMask();
     startTimerHz(60);
 }
 
 SDTuneAudioProcessorEditor::~SDTuneAudioProcessorEditor()
 {
     stopTimer();
+
+    // Close any open PopupMenu before the lookAndFeel member is
+    // destroyed; the menus hold a raw pointer to it via
+    // menu.setLookAndFeel(&lookAndFeel).
+    juce::PopupMenu::dismissAllActiveMenus();
 
     auto removeSliderListener = [this](LabeledKnob& k) { k.slider.removeMouseListener(this); };
     for (auto* k : { &tuneSpeedKnob, &nuanceKnob, &amountKnob, &bypLevelKnob, &bypPanKnob, &masterVolKnob,
@@ -391,8 +404,21 @@ juce::String SDTuneAudioProcessorEditor::getScaleNameText() const
         + " " + getScalePresetShortName(lastScalePresetIdx);
 }
 
+std::array<bool, 12> SDTuneAudioProcessorEditor::readScaleMask() const
+{
+    std::array<bool, 12> mask {};
+    for (size_t k = 0; k < 12; ++k)
+        if (auto* v = audioProcessor.getAPVTS().getRawParameterValue(sdtune::kScaleParamIds[k]))
+            mask[k] = (v->load() >= 0.5f);
+    return mask;
+}
+
 void SDTuneAudioProcessorEditor::markScaleCustom()
 {
+    // Record the post-toggle mask so the timer's external-change
+    // detection does not immediately re-derive (and possibly
+    // un-custom) the name for a manual note-button edit.
+    lastScaleMaskCache = readScaleMask();
     if (! scaleNameIsCustom)
     {
         scaleNameIsCustom = true;
@@ -402,10 +428,7 @@ void SDTuneAudioProcessorEditor::markScaleCustom()
 
 void SDTuneAudioProcessorEditor::refreshScaleNameFromMask()
 {
-    std::array<bool, 12> mask {};
-    for (size_t k = 0; k < 12; ++k)
-        if (auto* v = audioProcessor.getAPVTS().getRawParameterValue(sdtune::kScaleParamIds[k]))
-            mask[k] = (v->load() >= 0.5f);
+    const std::array<bool, 12> mask = readScaleMask();
 
     for (int p = 0; p < sdtune::kNumScalePresets; ++p)
     {
@@ -471,6 +494,7 @@ void SDTuneAudioProcessorEditor::showScalePresetMenu()
                                safeThis->lastScalePresetIdx = presetIdx;
                                safeThis->lastScaleRootIdx = rootIdx;
                                safeThis->scaleNameIsCustom = false;
+                               safeThis->lastScaleMaskCache = safeThis->readScaleMask();
                                safeThis->repaint(safeThis->getHeaderLayout().readoutRect);
                            }
                        });
@@ -552,23 +576,12 @@ void SDTuneAudioProcessorEditor::parameterChanged(const juce::String& parameterI
         }
     }
 
-    if (isSilentIdleAtomic.load(std::memory_order_acquire))
-    {
-        juce::MessageManager::callAsync([safeThis = juce::Component::SafePointer<SDTuneAudioProcessorEditor>(this)]
-        {
-            if (safeThis != nullptr)
-            {
-                if (safeThis->isSilentIdle)
-                {
-                    safeThis->isSilentIdle = false;
-                    safeThis->isSilentIdleAtomic.store(false, std::memory_order_release);
-                    safeThis->startTimerHz(60);
-                }
-                if (safeThis->paramsDirty.exchange(false, std::memory_order_acq_rel))
-                    safeThis->updateVisualStates();
-            }
-        });
-    }
+    // No callAsync wake-up here: parameterChanged can run on the audio
+    // thread during host automation, and callAsync allocates and locks
+    // the message queue. The timer keeps running at 10 Hz while silent
+    // and checks paramsDirty before the silence check, so the UI still
+    // follows parameter changes within 0.1 s (poll-only wake-up, same
+    // as SD-Verb / SD-EQ).
 }
 
 const juce::String& SDTuneAudioProcessorEditor::getDetectedPitchReadoutCached()
@@ -699,7 +712,21 @@ void SDTuneAudioProcessorEditor::timerCallback()
     }
 
     if (paramsDirty.exchange(false, std::memory_order_acq_rel))
+    {
         updateVisualStates();
+
+        // Catch scale-mask changes that did not go through the editor's
+        // own controls (host setStateInformation while the editor is
+        // open, host automation of the scale note parameters). Manual
+        // note-button edits update lastScaleMaskCache in
+        // markScaleCustom(), so they keep their CUSTOM marking.
+        const std::array<bool, 12> mask = readScaleMask();
+        if (mask != lastScaleMaskCache)
+        {
+            lastScaleMaskCache = mask;
+            refreshScaleNameFromMask();
+        }
+    }
 
     const bool silent = audioProcessor.isIdleSilent();
     if (silent)
@@ -707,7 +734,6 @@ void SDTuneAudioProcessorEditor::timerCallback()
         if (!isSilentIdle)
         {
             isSilentIdle = true;
-            isSilentIdleAtomic.store(true, std::memory_order_release);
             startTimerHz(10);
         }
         checkReviewModeEntry();
@@ -717,7 +743,6 @@ void SDTuneAudioProcessorEditor::timerCallback()
     if (isSilentIdle)
     {
         isSilentIdle = false;
-        isSilentIdleAtomic.store(false, std::memory_order_release);
         startTimerHz(60);
     }
 
@@ -1246,6 +1271,10 @@ void SDTuneAudioProcessorEditor::paint(juce::Graphics& g)
         if (juce::GlyphArrangement::getStringWidth(scaleFont, scaleText) * 0.88f
                 > static_cast<float>(header.readoutRect.getWidth()))
             scaleText = getScalePresetShortName(lastScalePresetIdx);
+        // The badge block above leaves textInverted (white) set; the
+        // readout sits on the white header background, so restore the
+        // main text colour before drawing.
+        g.setColour(pal.textMain);
         g.setFont(scaleFont);
         g.drawFittedText(scaleText, header.readoutRect, juce::Justification::centredLeft, 1, 0.88f);
     }

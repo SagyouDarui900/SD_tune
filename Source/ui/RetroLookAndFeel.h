@@ -279,18 +279,37 @@ public:
 
     const ColorPalette& getCurrentPalette() const noexcept { return kFixedPalette; }
 
+    // Base-size getters: the height is a 960x600 base size and the UI
+    // scale is applied here, so every call site that passes a base size
+    // scales with the window.
     juce::Font displayFont(float height) const
     {
-        return juce::Font(displayFontOptions(height));
+        return juce::Font(displayFontOptions(height * uiScale));
     }
 
     juce::Font monoFont(float height) const
     {
-        return juce::Font(monoFontOptions(height));
+        return juce::Font(monoFontOptions(height * uiScale));
     }
 
-    // Compatibility wrappers: heavy -> displayFont, numeric/medium -> monoFont.
-    // Heights are base sizes; the UI scale is applied here (existing behaviour).
+    // Physical-pixel getters: the height is already in device pixels
+    // (derived from a component height or a cache render scale), so no
+    // UI scale is applied. Use these wherever the size comes from real
+    // pixel geometry instead of a base size, to avoid double scaling.
+    juce::Font displayFontPhysical(float heightPx) const
+    {
+        return juce::Font(displayFontOptions(heightPx));
+    }
+
+    juce::Font monoFontPhysical(float heightPx) const
+    {
+        return juce::Font(monoFontOptions(heightPx));
+    }
+
+    // Compatibility wrappers: heavy -> display, numeric/medium -> mono.
+    // Heights are base sizes; the UI scale is applied exactly once here
+    // (these call the private options builders directly, not the
+    // base-size getters above, so there is no double scaling).
     juce::FontOptions getHeavyFontOptions(float height) const
     {
         return displayFontOptions(height * uiScale);
@@ -320,8 +339,10 @@ public:
 
     juce::Font getComboBoxFont(juce::ComboBox& cb) override
     {
-        return monoFont(juce::jlimit(10.0f, 14.0f * uiScale,
-                                     static_cast<float>(cb.getHeight()) * 0.68f));
+        // cb.getHeight() is a physical pixel height, so the physical
+        // getter is used (the 14 px cap is scaled explicitly).
+        return monoFontPhysical(juce::jlimit(10.0f, 14.0f * uiScale,
+                                             static_cast<float>(cb.getHeight()) * 0.68f));
     }
 
     juce::Font getPopupMenuFont() override
@@ -526,10 +547,11 @@ public:
             g.setColour(isOn ? p.textInverted : p.textMain);
 
         // Font size cap: tall buttons (piano black keys) must not grow the
-        // text until it ellipsizes.
+        // text until it ellipsizes. fs is derived from the physical button
+        // height, so the physical getter is used (no extra UI scale).
         const float fs = juce::jlimit(10.0f, 14.0f * uiScale,
                                       static_cast<float>(button.getHeight()) * 0.52f);
-        g.setFont(monoFont(fs));
+        g.setFont(monoFontPhysical(fs));
         g.drawFittedText(button.getButtonText(), button.getLocalBounds().reduced(2, 0), juce::Justification::centred, 1, 0.65f);
     }
 

@@ -40,6 +40,11 @@ public:
         sampleRate     = (sr > 0.0) ? sr : 44100.0;
         latencySamples = std::max(64, latencySamplesIn);
 
+        // Build the Hann table now (message thread) so its function-
+        // local static initialization (guard + 4097 cos calls) never
+        // runs on the audio thread at the first grain.
+        (void)hannWindow(0.0f);
+
         hMin = std::max(32, static_cast<int>(std::round(sampleRate * 0.0015)));
         hMax = std::max(hMin + 1, static_cast<int>(std::round(sampleRate / 60.0)));
 

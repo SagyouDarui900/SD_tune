@@ -628,8 +628,19 @@ void SDTuneAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::
 // signal through undelayed. The input is written to the same ring buffers
 // processBlock() uses, and the sample from nRef = totalSamplesWritten -
 // currentLatencySamples is output, so the delay stays aligned when the
-// host unbypasses. No pitch detection, PSOLA or limiting runs here.
-void SDTuneAudioProcessor::processBlockBypassed(juce::AudioBuffer<float>& buffer, juce::MidiBuffer&)
+// host unbypasses.
+//
+// The detector chain stays warm while bypassed: the DC blocker and
+// PitchDetector::pushSample() (with analysis disabled, the M6 pattern)
+// keep running so rawMonoRing / hfMonoRing / bpfMonoRing / yinRing and
+// yinWriteCount stay in sync with totalSamplesWritten. Without this,
+// the first analysis frames after unbypass would read pre-bypass data
+// at [nWrite - latency .. nWrite] and the YIN ring would splice
+// pre-bypass and post-bypass audio, producing wrong pitch / clicks
+// for roughly 16-32 ms. Pitch/epoch state is held in the reset state
+// so the unbypass attack starts clean. No PSOLA or limiting runs here;
+// the output is the delayed dry reference, exactly as in processBlock.
+void SDTuneAudioProcessor::processBlockBypassed(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midiMessages)
 {
     juce::ScopedNoDenormals noDenormals;
 
@@ -638,7 +649,11 @@ void SDTuneAudioProcessor::processBlockBypassed(juce::AudioBuffer<float>& buffer
     const int numOutputChannels = getTotalNumOutputChannels();
 
     if (numSamples == 0)
+    {
+        for (const auto metadata : midiMessages)
+            handleMidiMessage(metadata.getMessage());
         return;
+    }
 
     if (numOutputChannels < 2 || numInputChannels < 1)
     {
@@ -649,19 +664,86 @@ void SDTuneAudioProcessor::processBlockBypassed(juce::AudioBuffer<float>& buffer
     if (numInputChannels == 1)
         buffer.copyFrom(1, 0, buffer, 0, 0, numSamples);
 
+    // Hold pitch/epoch state in the reset state for the whole bypass,
+    // so unbypassing starts from a clean attack (the 50 ms unvoiced
+    // reset in processBlock then behaves as after a long silence).
+    unvoicedSamples           = unvoicedResetThreshold;
+    voicedBlend               = 0.0f;
+    prevShouldResetPitchState = true;
+    pitchDetector.clearLastResult();
+    pitchDetector.setAnalysisEnabled(false);
+    tone1Voice.resetEpochState();
+    tone2Voice.resetEpochState();
+
+    // Keep the smoothed parameters tracking their targets so unbypass
+    // does not ramp from stale pre-bypass values.
+    tuneSpeedSmooth.setTargetValue(tuneSpeedParam->load());
+    nuanceSmooth.setTargetValue(nuanceParam->load());
+    amountSmooth.setTargetValue(amountParam->load());
+    masterGainSmooth.setTargetValue(std::pow(10.0f, masterVolParam->load() * 0.05f));
+    bypGainSmooth.setTargetValue(levelDbToLinear(bypLevelParam->load()));
+    bypPanSmooth.setTargetValue(bypPanParam->load());
+    t1GainSmooth.setTargetValue(levelDbToLinear(t1LevelParam->load()));
+    t1PanSmooth.setTargetValue(t1PanParam->load());
+    t1FineSmooth.setTargetValue(t1FineParam->load());
+    t1ShiftSmooth.setTargetValue(t1ShiftParam->load());
+    t2GainSmooth.setTargetValue(levelDbToLinear(t2LevelParam->load()));
+    t2PanSmooth.setTargetValue(t2PanParam->load());
+    t2FineSmooth.setTargetValue(t2FineParam->load());
+    t2ShiftSmooth.setTargetValue(t2ShiftParam->load());
+    tuneSpeedSmooth.skip(numSamples);
+    nuanceSmooth.skip(numSamples);
+    amountSmooth.skip(numSamples);
+    masterGainSmooth.skip(numSamples);
+    bypGainSmooth.skip(numSamples);
+    bypPanSmooth.skip(numSamples);
+    t1GainSmooth.skip(numSamples);
+    t1PanSmooth.skip(numSamples);
+    t1FineSmooth.skip(numSamples);
+    t1ShiftSmooth.skip(numSamples);
+    t2GainSmooth.skip(numSamples);
+    t2PanSmooth.skip(numSamples);
+    t2FineSmooth.skip(numSamples);
+    t2ShiftSmooth.skip(numSamples);
+
+    bool isPlaying = false;
+    if (auto* ph = getPlayHead())
+    {
+        if (const auto pos = ph->getPosition())
+            isPlaying = pos->getIsPlaying();
+    }
+
     // Clamped so the delay never goes negative; 768 before prepareToPlay.
     const int latency = std::max(0, currentLatencySamples);
 
     float* chL = buffer.getWritePointer(0);
     float* chR = buffer.getWritePointer(1);
 
+    auto midiIt  = midiMessages.cbegin();
+    auto midiEnd = midiMessages.cend();
+
+    constexpr float kIdleSilenceAmp = 3.16227766e-5f; // -90.0 dBFS
+
     for (int i = 0; i < numSamples; ++i)
     {
+        while (midiIt != midiEnd && (*midiIt).samplePosition <= i)
+        {
+            handleMidiMessage((*midiIt).getMessage());
+            ++midiIt;
+        }
+
         // Non-finite samples are zeroed, as the SafetyLimiter does in processBlock().
         float inL = chL[i];
         float inR = chR[i];
         if (!std::isfinite(inL)) inL = 0.0f;
         if (!std::isfinite(inR)) inR = 0.0f;
+
+        const float rawInL = inL;
+        const float rawInR = inR;
+
+        // Module 0: 5.0 Hz Input DC Blocker (same as processBlock, so
+        // the shared input rings hold the same signal in both paths)
+        dcBlocker.processSample(inL, inR);
 
         const int64_t nWrite = totalSamplesWritten;
         const int64_t nRef   = nWrite - static_cast<int64_t>(latency);
@@ -671,11 +753,43 @@ void SDTuneAudioProcessor::processBlockBypassed(juce::AudioBuffer<float>& buffer
         inputRingL[wSlot] = inL;
         inputRingR[wSlot] = inR;
 
+        // Keep the detector rings warm (analysis disabled: biquads and
+        // decimation only, no YIN cost).
+        const float xMono = 0.5f * (inL + inR);
+        pitchDetector.pushSample(xMono, nWrite);
+
         chL[i] = inputRingL[rSlot];
         chR[i] = inputRingR[rSlot];
 
         ++totalSamplesWritten;
+
+        // Idle silence counter, same rule as processBlock (input and
+        // output below -90 dBFS while stopped for 1.0 s)
+        const float inAbs  = std::max(std::abs(rawInL), std::abs(rawInR));
+        const float outAbs = std::max(std::abs(chL[i]), std::abs(chR[i]));
+        if (!isPlaying && inAbs <= kIdleSilenceAmp && outAbs <= kIdleSilenceAmp)
+        {
+            if (silentSampleCounter < silentThresholdSamples)
+                ++silentSampleCounter;
+        }
+        else
+        {
+            silentSampleCounter = 0;
+        }
     }
+
+    while (midiIt != midiEnd)
+    {
+        handleMidiMessage((*midiIt).getMessage());
+        ++midiIt;
+    }
+
+    // Telemetry: report unvoiced while bypassed so the UI does not
+    // keep showing the pre-bypass pitch.
+    teleVoicedAtomic.store(0, std::memory_order_relaxed);
+    teleTuneModeAtomic.store(0, std::memory_order_relaxed);
+
+    isIdleSilentAtomic.store(silentSampleCounter >= silentThresholdSamples, std::memory_order_release);
 }
 
 int SDTuneAudioProcessor::getNumPrograms()
@@ -690,17 +804,31 @@ int SDTuneAudioProcessor::getCurrentProgram()
 
 void SDTuneAudioProcessor::setCurrentProgram(int index)
 {
+    // Host-driven program change: plain notifications only, no change
+    // gestures (see applyFactoryPresetFromUi).
+    applyFactoryPreset(index, false);
+}
+
+void SDTuneAudioProcessor::applyFactoryPresetFromUi(int index)
+{
+    applyFactoryPreset(index, true);
+}
+
+void SDTuneAudioProcessor::applyFactoryPreset(int index, bool withGestures)
+{
     const int idx = juce::jlimit(0, sdtune::kNumFactoryPresets - 1, index);
     currentProgramAtomic.store(idx, std::memory_order_relaxed);
     const auto& p = sdtune::kFactoryPresets[idx];
 
-    auto setParamValue = [this](const char* id, float plainValue)
+    auto setParamValue = [this, withGestures](const char* id, float plainValue)
     {
         if (auto* param = apvts.getParameter(id))
         {
-            param->beginChangeGesture();
+            if (withGestures)
+                param->beginChangeGesture();
             param->setValueNotifyingHost(param->convertTo0to1(plainValue));
-            param->endChangeGesture();
+            if (withGestures)
+                param->endChangeGesture();
         }
     };
 

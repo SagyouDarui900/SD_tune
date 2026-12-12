@@ -7,7 +7,7 @@ SD-Tune is a 64-bit VST3 plugin that detects the pitch of input audio and correc
 - **Format**: VST3 (64-bit)
 - **Operating system**: Windows 10 / Windows 11 (x64)
 - **Framework**: JUCE 8 (C++20)
-- **Version**: 1.0.7
+- **Version**: 1.0.8
 - **License**: MIT License (plugin source code)
 
 ## Features
@@ -108,7 +108,7 @@ All parameters support DAW automation and project save.
 
 #### Installer (recommended)
 
-1. Download `SD-Tune-v1.0.7-win64-setup.exe` from the Releases page on GitHub and run it.
+1. Download `SD-Tune-v1.0.8-win64-setup.exe` from the Releases page on GitHub and run it.
 2. The installer places `SD-Tune.vst3` in the following directory.
    ```text
    C:\Program Files\Common Files\VST3\SD-Audio\SD-Tune.vst3
@@ -118,7 +118,7 @@ All parameters support DAW automation and project save.
 
 #### ZIP (manual placement)
 
-1. Download `SD-Tune-v1.0.7-win64-vst3.zip` from the Releases page on GitHub.
+1. Download `SD-Tune-v1.0.8-win64-vst3.zip` from the Releases page on GitHub.
 2. Extract the zip and place the `SD-Tune.vst3` folder in the following directory.
    ```text
    C:\Program Files\Common Files\VST3\SD-Tune.vst3

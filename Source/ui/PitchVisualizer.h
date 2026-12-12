@@ -670,13 +670,14 @@ private:
 
             // Header pill "DETUNE" across the 56 px meter column. The font
             // scales with ps (UI scale x render scale) like the geometry,
-            // so the text fits at every editor size.
+            // so the text fits at every editor size. ps is a physical
+            // pixel scale, hence the physical font getter.
             const float badgeH = 16.0f * ps;
             const auto badgeRect = juce::Rectangle<float>(0.0f, 0.0f, pDetuneW, badgeH);
             g.setColour(pal.headerBandBg);
             g.fillRoundedRectangle(badgeRect, badgeH * 0.5f);
             g.setColour(pal.textInverted);
-            g.setFont(lookAndFeel.monoFont(11.5f * ps));
+            g.setFont(lookAndFeel.monoFontPhysical(11.5f * ps));
             g.drawFittedText("DETUNE", badgeRect.toNearestInt(), juce::Justification::centred, 1, 0.88f);
 
             const auto geo = getDetuneGeometry(pDetuneW, heightF, ps);
@@ -690,7 +691,7 @@ private:
             // Side scale labels (+50 / 0 / -50). The labels end 4 px left of
             // the bar (label width 28 px, bar starts at 32 px).
             g.setColour(pal.textMain);
-            g.setFont(lookAndFeel.monoFont(11.5f * ps));
+            g.setFont(lookAndFeel.monoFontPhysical(11.5f * ps));
             const float labelW = 28.0f * ps;
             g.drawText("+50", juce::Rectangle<float>(0.0f, geo.meterBox.getY() - 3.0f * ps,
                                                      labelW, 10.0f * ps),

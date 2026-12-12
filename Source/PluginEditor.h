@@ -277,6 +277,12 @@ private:
     int lastScalePresetIdx = 0;
     int lastScaleRootIdx = 0;
     bool scaleNameIsCustom = false;
+    // Last scale mask seen by the header readout logic. The timer
+    // compares the live mask against this to catch mask changes that
+    // bypass the editor's own controls (A/B swap, host state load,
+    // host automation of the scale note parameters).
+    std::array<bool, 12> lastScaleMaskCache {};
+    std::array<bool, 12> readScaleMask() const;
     void markScaleCustom();
     void refreshScaleNameFromMask();
     juce::String getScaleNameText() const;
@@ -355,9 +361,12 @@ private:
     bool  lastT2Muted = true;
     bool  lastBypMuted = false;
 
-    // Power-saving idle state (60 Hz -> 10 Hz when silent > 1 s)
+    // Power-saving idle state (60 Hz -> 10 Hz when silent > 1 s).
+    // Wake-up is poll-only: the 10 Hz timer checks paramsDirty before
+    // the silence check, so parameter changes during silence still
+    // reach the UI within 0.1 s without a callAsync from the audio
+    // thread (same approach as SD-Verb / SD-EQ).
     bool              isSilentIdle = false;
-    std::atomic<bool> isSilentIdleAtomic { false };
     std::atomic<bool> paramsDirty { false };
 
     // L7: true while a preset-toggle reset is already queued via callAsync,
